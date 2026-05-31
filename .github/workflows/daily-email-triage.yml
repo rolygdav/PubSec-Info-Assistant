@@ -1,0 +1,70 @@
+name: Daily Email Triage
+
+on:
+  schedule:
+    # Runs every day at 7:00 AM UTC.
+    # Adjust the offset if your local timezone differs:
+    #   UTC-5 (EST)  → 12:00 UTC  → change to: '0 12 * * *'
+    #   UTC-6 (CST)  → 13:00 UTC  → change to: '0 13 * * *'
+    #   UTC-7 (MST)  → 14:00 UTC  → change to: '0 14 * * *'
+    #   UTC-8 (PST)  → 15:00 UTC  → change to: '0 15 * * *'
+    - cron: '0 7 * * *'
+  # Allow manual trigger from the GitHub Actions UI
+  workflow_dispatch:
+
+jobs:
+  triage:
+    name: Triage inbox
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Claude Code CLI
+        run: npm install -g @anthropic/claude-code
+
+      - name: Run email triage
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Gmail MCP OAuth credentials
+          GMAIL_CLIENT_ID: ${{ secrets.GMAIL_CLIENT_ID }}
+          GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
+          GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
+          # Calendar MCP OAuth credentials (same Google account)
+          GCAL_CLIENT_ID: ${{ secrets.GCAL_CLIENT_ID }}
+          GCAL_CLIENT_SECRET: ${{ secrets.GCAL_CLIENT_SECRET }}
+          GCAL_REFRESH_TOKEN: ${{ secrets.GCAL_REFRESH_TOKEN }}
+        run: |
+          claude \
+            --print \
+            --allowedTools "mcp__8c31c01f-cfea-421a-8c36-e47df8df41a5__search_threads,mcp__8c31c01f-cfea-421a-8c36-e47df8df41a5__get_thread,mcp__8c31c01f-cfea-421a-8c36-e47df8df41a5__unlabel_thread,mcp__8c31c01f-cfea-421a-8c36-e47df8df41a5__create_draft,mcp__8c31c01f-cfea-421a-8c36-e47df8df41a5__list_labels,mcp__78d3ef19-8f90-4c63-8ebe-d5b944494bd9__create_event" \
+            "/email-triage" \
+            2>&1 | tee triage-output.txt
+
+      - name: Upload triage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: triage-report-${{ github.run_id }}
+          path: triage-output.txt
+          retention-days: 30
+
+      - name: Send triage report by email (optional)
+        # Uncomment and configure if you want the report emailed to you.
+        # Requires SENDGRID_API_KEY secret and a verified sender address.
+        if: false
+        run: |
+          curl -s --request POST \
+            --url https://api.sendgrid.com/v3/mail/send \
+            --header "Authorization: Bearer ${{ secrets.SENDGRID_API_KEY }}" \
+            --header "Content-Type: application/json" \
+            --data @- <<EOF
+          {
+            "personalizations": [{"to": [{"email": "rolanddavitt@gmail.com"}]}],
+            "from": {"email": "no-reply@yourdomain.com"},
+            "subject": "Daily Email Triage — $(date +%Y-%m-%d)",
+            "content": [{"type": "text/plain", "value": "$(cat triage-output.txt)"}]
+          }
+          EOF
